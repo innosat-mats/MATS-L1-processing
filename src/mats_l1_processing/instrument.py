@@ -342,7 +342,10 @@ class CCD:
         self.hot_pixels = get_sqlite_data(filename, "hotpixelmaps")
         # Convert the HPM to a NumPy array
         self.hot_pixels['HPM'] = self.hot_pixels['HPM'].apply(pickle.loads)
-                
+        if "trans_times" in self.hot_pixels.columns:
+            self.hot_pixels["trans_times"] = self.hot_pixels["trans_times"].apply(pickle.loads)
+
+
     def calib_denominator(self, mode): 
         """Get calibration constant that should be divided by to get unit 10^15 ph m-2 s-1 str-1 nm-1.
 
@@ -535,16 +538,41 @@ class CCD:
             map of hotpixel counts for the given date 
         """
 
+        def T_factor(t, T0, E0):
+            T = t + 273
+            k_B_eV = 8.617333262e-5  # Bolzmann's constant in eV
+            return (T / T0) ** 1.5 * np.exp(- E0 / k_B_eV * (1 / T - 1 / T0))
+
         df = self.hot_pixels
         date = pd.Timestamp(CCDitem['EXP Date']).floor('s').to_pydatetime().replace(tzinfo=None)
+        date_sec = (date - datetime.datetime(2000, 1, 1, 0, 0)) / datetime.timedelta(0, 1)
         channelname = CCDitem["channel"]
         row = df[(df.datetime <= date) & (df.channel == channelname)]
-        if len(row)>0:
-            hotpixel_map = row['HPM'].values[0]
-            mapdate = row['datetime'].values[0]
-        else:
+
+        if len(row) == 0:
             mapdate = date
             hotpixel_map = np.array([])
+            return mapdate, hotpixel_map
+        else:
+            mapdate = row['datetime'].values[0]
+
+            if 'trans_times' in df.columns:
+                row_after = df[(df.datetime >= date) & (df.channel == channelname)]
+                have_trans_time = len(row_after) > 0
+            else:
+                have_trans_time = False
+
+            if have_trans_time:
+                hotpixel_map = np.where(np.logical_and(date_sec > row['trans_times'].values[0],
+                                                       row['trans_times'].values[0] > 1),
+                                        row_after['HPM'].values[-1],
+                                        row['HPM'].values[0])
+            else:
+                hotpixel_map = row['HPM'].values[0]
+
+        if 'E0' in df.columns and 'T0' in df.columns:
+            factor = T_factor(CCDitem["temperature"], row["T0"].values[0], row["E0"].values[0])
+            hotpixel_map = hotpixel_map * factor
 
         return mapdate, hotpixel_map
 
